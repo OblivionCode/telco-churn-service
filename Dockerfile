@@ -18,8 +18,8 @@ COPY app ./app
 COPY --from=trainer /app/models ./models
 RUN useradd --create-home appuser && mkdir -p logs && chown -R appuser /app/logs
 USER appuser
-ENV MODEL_PATH=/app/models/model.joblib LOG_PATH=/app/logs/predictions.jsonl
+ENV MODEL_PATH=/app/models/model.joblib LOG_PATH=/app/logs/predictions.jsonl OMP_NUM_THREADS=1
 EXPOSE 8000
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s \
-  CMD python -c "import urllib.request as u; u.urlopen('http://localhost:8000/health')" || exit 1
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=20s \
+  CMD python -c "import os, urllib.request as u; u.urlopen('http://localhost:' + os.environ.get('PORT', '8000') + '/health')" || exit 1
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers ${WEB_CONCURRENCY:-2}"]

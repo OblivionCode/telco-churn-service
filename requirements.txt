@@ -1,0 +1,9 @@
+scikit-learn>=1.4
+pandas>=2.1
+numpy
+scipy
+pandera>=0.20
+joblib
+pydantic>=2.5
+fastapi>=0.110
+uvicorn[standard]>=0.27

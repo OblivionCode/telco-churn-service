@@ -1,0 +1,5 @@
+-r requirements.txt
+mlflow>=2.12
+pytest
+httpx
+ruff

@@ -6,6 +6,7 @@
 import argparse
 import json
 import os
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -47,6 +48,20 @@ def pick_threshold(y_true, proba) -> float:
     return float(grid[int(np.argmax(scores))])
 
 
+def evaluate(pipe, threshold: float, X, y) -> dict:
+    """Metrics for a fitted pipeline at a given threshold. Used by train and retrain."""
+    proba = pipe.predict_proba(X)[:, 1]
+    pred = proba >= threshold
+    return {
+        "test_roc_auc": float(roc_auc_score(y, proba)),
+        "test_pr_auc": float(average_precision_score(y, proba)),
+        "test_f1": float(f1_score(y, pred)),
+        "test_precision": float(precision_score(y, pred)),
+        "test_recall": float(recall_score(y, pred)),
+        "threshold": float(threshold),
+    }
+
+
 def _log_mlflow(pipe, params, metrics, version):
     """Log to MLflow + model registry. Failure here must not break training."""
     try:
@@ -69,33 +84,30 @@ def _log_mlflow(pipe, params, metrics, version):
 
 
 def train(data_path: Path | str = DATA_PATH, model_dir: Path | str = MODEL_DIR, seed: int = 42,
-          max_iter: int = 300, track: bool = True) -> dict:
+          max_iter: int = 300, track: bool = True,
+          holdout_path: Path | str | None = None) -> dict:
     model_dir = Path(model_dir)
     model_dir.mkdir(parents=True, exist_ok=True)
 
     df = load_clean_validated(data_path)  # raises if data violates the schema
     X, y = df[FEATURES], df[TARGET]
 
-    # 60 / 20 / 20 stratified: fit / pick threshold / report once
-    X_tmp, X_test, y_tmp, y_test = train_test_split(X, y, test_size=0.2, stratify=y, random_state=seed)
+    # 60 / 20 / 20 stratified: fit / pick threshold / report once.
+    # If a frozen holdout exists (retraining), reuse it so models stay comparable over time.
+    if holdout_path and Path(holdout_path).exists():
+        mask = df.index.isin(json.loads(Path(holdout_path).read_text()))
+        X_test, y_test, X_tmp, y_tmp = X[mask], y[mask], X[~mask], y[~mask]
+    else:
+        X_tmp, X_test, y_tmp, y_test = train_test_split(
+            X, y, test_size=0.2, stratify=y, random_state=seed)
     X_train, X_val, y_train, y_val = train_test_split(
         X_tmp, y_tmp, test_size=0.25, stratify=y_tmp, random_state=seed)
 
     pipe = build_pipeline(max_iter=max_iter, seed=seed).fit(X_train, y_train)
     threshold = pick_threshold(y_val, pipe.predict_proba(X_val)[:, 1])
+    metrics = evaluate(pipe, threshold, X_test, y_test)
 
-    test_proba = pipe.predict_proba(X_test)[:, 1]
-    test_pred = test_proba >= threshold
-    metrics = {
-        "test_roc_auc": float(roc_auc_score(y_test, test_proba)),
-        "test_pr_auc": float(average_precision_score(y_test, test_proba)),
-        "test_f1": float(f1_score(y_test, test_pred)),
-        "test_precision": float(precision_score(y_test, test_pred)),
-        "test_recall": float(recall_score(y_test, test_pred)),
-        "threshold": threshold,
-    }
-
-    version = "v" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    version = "v" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:4]
     artifact = {
         "pipeline": pipe, "threshold": threshold, "version": version,
         "features": FEATURES, "metrics": metrics,
@@ -103,6 +115,7 @@ def train(data_path: Path | str = DATA_PATH, model_dir: Path | str = MODEL_DIR, 
     }
     joblib.dump(artifact, model_dir / "model.joblib")
     X_train.to_csv(model_dir / "reference.csv", index=False)  # baseline for drift checks
+    (model_dir / "holdout_idx.json").write_text(json.dumps([int(i) for i in X_test.index]))
     (model_dir / "metrics.json").write_text(json.dumps({"version": version, **metrics}, indent=2))
 
     if track:
